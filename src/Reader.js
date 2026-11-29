@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, ArrowLeft, List, Type, Play, Pause, Loader, X, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ArrowLeft, List, Type, Play, Pause, Loader, X, RefreshCw, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react';
 import {
   READER_THEMES, READER_FONTS, READER_WIDTHS, DEFAULT_READER_PREFS,
   readPrefs, savePrefs, readPosition, savePosition, splitParagraphs, buildParagraphs, countWords, minutesToRead, minutesLeft, clamp,
@@ -32,6 +32,7 @@ export default function Reader({
   const [ratio, setRatio] = useState(0);
   const [toast, setToast] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [seek, setSeek] = useState(null); // vị trí thanh tua khi đang kéo (0..1000), null = theo giọng đọc
   const scrollRef = useRef(null);
   const activeItemRef = useRef(null);
   const lastTop = useRef(0);
@@ -151,21 +152,36 @@ export default function Reader({
 
   const noteUserScroll = () => { userScrollUntil.current = Date.now() + 5000; };
 
-  // Tự cuộn theo từ đang đọc: chỉ cuộn khi từ đó sắp ra khỏi vùng nhìn thấy, và không cuộn khi bạn đang tự cuộn.
-  useEffect(() => {
-    if (!audio?.autoScroll || !playing || current < 0) return;
-    if (Date.now() < userScrollUntil.current) return;
+  // Cuộn để từ số `index` nằm ở khoảng 1/3 màn hình; `force` = false thì chỉ cuộn khi từ đó sắp ra khỏi vùng nhìn thấy.
+  const scrollToWord = useCallback((index, force) => {
     const el = scrollRef.current;
-    const word = el?.querySelector(`[data-w="${current}"]`);
+    const word = el?.querySelector(`[data-w="${index}"]`);
     if (!word) return;
     const box = el.getBoundingClientRect();
     const r = word.getBoundingClientRect();
-    const topLimit = box.top + 90;
-    const bottomLimit = box.bottom - 170;
-    if (r.top < topLimit || r.bottom > bottomLimit) {
+    if (force || r.top < box.top + 90 || r.bottom > box.bottom - 190) {
       el.scrollTo({ top: el.scrollTop + (r.top - box.top) - box.height * 0.32, behavior: 'smooth' });
     }
-  }, [current, playing, audio?.autoScroll]);
+  }, []);
+
+  // Tự cuộn theo từ đang đọc, trừ khi bạn đang tự cuộn tay.
+  useEffect(() => {
+    if (!audio?.autoScroll || !playing || current < 0) return;
+    if (Date.now() < userScrollUntil.current) return;
+    scrollToWord(current, false);
+  }, [current, playing, audio?.autoScroll, scrollToWord]);
+
+  // Thả thanh tua: nhảy tới đoạn chứa vị trí đó rồi cuộn tới chỗ bắt đầu đọc.
+  const commitSeek = () => {
+    if (seek === null || !audio?.onSeek) return;
+    const target = Math.round((seek / 1000) * Math.max(0, (words?.length || 1) - 1));
+    setSeek(null);
+    const start = audio.onSeek(target);
+    if (start != null) {
+      userScrollUntil.current = 0;
+      requestAnimationFrame(() => requestAnimationFrame(() => scrollToWord(start, true)));
+    }
+  };
 
   // Từ đầu và cuối đang hiện trên màn hình (tìm nhị phân trên các <span data-w>, đã xếp theo thứ tự trang).
   const getView = () => {
@@ -242,6 +258,24 @@ export default function Reader({
   const checkbox = { width: 22, height: 22, accentColor: t.accent };
   const noteText = message?.text || toast;
 
+  // Thanh tua chỉ hiện khi đang nghe (hoặc đã tạm dừng giữa chừng), để người chỉ đọc không bị rối.
+  const sessionActive = !!audio?.onSeek && words?.length > 0 && (playing || current >= 0);
+
+  // Nút tua lùi (dir = -1) / tiến (dir = 1). Edge TTS: tua theo giây; giọng nhanh: nhảy theo đoạn.
+  const skipButton = (dir) => {
+    const byChunk = audio.skipByChunk;
+    const Icon = byChunk ? (dir < 0 ? SkipBack : SkipForward) : (dir < 0 ? RotateCcw : RotateCw);
+    const label = byChunk ? (dir < 0 ? 'Về đoạn trước' : 'Sang đoạn sau') : `${dir < 0 ? 'Lùi' : 'Tiến'} ${audio.skipSeconds} giây`;
+    const enabled = audio.canSkip;
+    return (
+      <button onClick={() => { userScrollUntil.current = 0; audio.onSkip(dir * audio.skipSeconds); }} disabled={!enabled} aria-label={label} title={label}
+        style={{ ...iconBtn, width: 48, height: 48, position: 'relative', opacity: enabled ? 1 : 0.35 }}>
+        <Icon size={byChunk ? 24 : 30} strokeWidth={byChunk ? 2 : 1.8} />
+        {!byChunk && <span style={{ position: 'absolute', fontSize: 10, fontWeight: 700, top: '50%', left: '50%', transform: 'translate(-50%, -42%)' }}>{audio.skipSeconds}</span>}
+      </button>
+    );
+  };
+
   return (
     <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 50, background: t.bg, color: t.text, fontFamily: font.family }}>
       {/* Thanh tiến độ chương */}
@@ -267,7 +301,7 @@ export default function Reader({
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
         <div style={{
           maxWidth: READER_WIDTHS[prefs.width].max, margin: '0 auto',
-          padding: 'calc(76px + env(safe-area-inset-top)) 20px calc(160px + env(safe-area-inset-bottom))',
+          padding: 'calc(76px + env(safe-area-inset-top)) 20px calc(200px + env(safe-area-inset-bottom))',
           fontSize: prefs.fontSize, lineHeight: prefs.lineHeight, overflowWrap: 'anywhere',
         }}>
           <h2 style={{ fontSize: '1.2em', lineHeight: 1.35, fontWeight: 700, color: t.accent, margin: '0 0 6px' }}>{chapter.title}</h2>
@@ -312,8 +346,18 @@ export default function Reader({
         <div style={{ textAlign: 'center', fontSize: 12.5, color: t.muted, lineHeight: 1.35, padding: '8px 12px 0', fontFamily: UI_FONT }}>
           Chương {chapterIndex + 1}/{total}{hasText ? ` • ${Math.round(ratio * 100)}%${left !== null ? ` • còn ~${left} phút` : ''}` : ''}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 22, padding: '4px 10px 8px', fontFamily: UI_FONT }}>
-          <button style={{ ...iconBtn, width: 52, height: 48, opacity: chapterIndex === 0 ? 0.3 : 1 }} onClick={onPrev} disabled={chapterIndex === 0} aria-label="Chương trước"><ChevronLeft size={28} /></button>
+        {sessionActive && (
+          <div style={{ padding: '2px 18px 0' }}>
+            <input type="range" min="0" max="1000" step="1" aria-label="Thanh tua giọng đọc"
+              value={seek ?? Math.round((Math.max(0, current) / Math.max(1, words.length - 1)) * 1000)}
+              onChange={(e) => setSeek(Number(e.target.value))}
+              onPointerUp={commitSeek} onTouchEnd={commitSeek} onKeyUp={commitSeek} onBlur={commitSeek}
+              style={{ width: '100%', accentColor: t.accent, height: 26, display: 'block' }} />
+          </div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: audio ? 10 : 22, padding: '4px 10px 8px', fontFamily: UI_FONT }}>
+          <button style={{ ...iconBtn, width: 48, height: 48, opacity: chapterIndex === 0 ? 0.3 : 1 }} onClick={onPrev} disabled={chapterIndex === 0} aria-label="Chương trước"><ChevronLeft size={28} /></button>
+          {audio && skipButton(-1)}
           {audio && (
             <button onClick={() => audio.onToggle(getView())} disabled={audio.disabled || !hasText}
               aria-label={playing ? 'Tạm dừng' : 'Nghe chương này'}
@@ -321,7 +365,8 @@ export default function Reader({
               {audio.busy ? <Loader size={28} className="animate-spin" /> : playing ? <Pause size={28} /> : <Play size={28} style={{ marginLeft: 3 }} />}
             </button>
           )}
-          <button style={{ ...iconBtn, width: 52, height: 48, opacity: chapterIndex >= total - 1 ? 0.3 : 1 }} onClick={onNext} disabled={chapterIndex >= total - 1} aria-label="Chương sau"><ChevronRight size={28} /></button>
+          {audio && skipButton(1)}
+          <button style={{ ...iconBtn, width: 48, height: 48, opacity: chapterIndex >= total - 1 ? 0.3 : 1 }} onClick={onNext} disabled={chapterIndex >= total - 1} aria-label="Chương sau"><ChevronRight size={28} /></button>
         </div>
       </div>
 
@@ -487,7 +532,7 @@ export default function Reader({
       {/* Thông báo / lỗi (từ ứng dụng hoặc từ nút kiểm tra chương mới) */}
       {noteText && (
         <div style={{
-          position: 'absolute', left: 12, right: 12, bottom: 'calc(118px + env(safe-area-inset-bottom))', margin: '0 auto', maxWidth: 480, zIndex: 20,
+          position: 'absolute', left: 12, right: 12, bottom: `calc(${sessionActive ? 170 : 128}px + env(safe-area-inset-bottom))`, margin: '0 auto', maxWidth: 480, zIndex: 20,
           display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px 10px 16px', borderRadius: 14, fontSize: 14, fontFamily: UI_FONT, lineHeight: 1.4,
           background: message?.kind === 'error' ? '#7f1d1d' : t.text, color: message?.kind === 'error' ? '#fee2e2' : t.bg, boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
         }}>

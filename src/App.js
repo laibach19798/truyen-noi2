@@ -29,6 +29,7 @@ const callBackend = async (ownPath, fallbackPath, body) => {
   return fallback.ok || !ownError ? fallback : ownError;
 };
 const MAX_CHUNK_SIZE = 800;
+const SKIP_SECONDS = 15; // số giây mỗi lần bấm tua
 const PREFETCH_CHUNKS = 3; // Tăng lên 3 để chạy nền mượt hơn
 const TRANSLATE_BATCH_SIZE = 1500;
 const MAX_PARALLEL_TRANSLATES = 3;
@@ -109,6 +110,8 @@ export default function StoryListenerApp() {
   
   const currentChapterIndexRef = useRef(0);
   const currentChunkIndexRef = useRef(0);
+  const currentWordIndexRef = useRef(-1);
+  const skipAudioRef = useRef(null);
   const autoNextRef = useRef(true);
   const chaptersRef = useRef([]);
   const ttsModeRef = useRef('edge');
@@ -126,6 +129,7 @@ export default function StoryListenerApp() {
 
   useEffect(() => { currentChapterIndexRef.current = currentChapterIndex; }, [currentChapterIndex]);
   useEffect(() => { currentChunkIndexRef.current = currentChunkIndex; }, [currentChunkIndex]);
+  useEffect(() => { currentWordIndexRef.current = currentWordIndex; }, [currentWordIndex]);
   useEffect(() => { autoNextRef.current = autoNext; }, [autoNext]);
   useEffect(() => { chaptersRef.current = chapters; }, [chapters]);
   useEffect(() => { ttsModeRef.current = ttsMode; }, [ttsMode]);
@@ -238,6 +242,11 @@ export default function StoryListenerApp() {
     navigator.mediaSession.setActionHandler('nexttrack', () => {
       nextChapterRef.current?.();
     });
+    // Tua từ màn hình khoá / tai nghe.
+    try {
+      navigator.mediaSession.setActionHandler('seekbackward', () => skipAudioRef.current?.(-SKIP_SECONDS));
+      navigator.mediaSession.setActionHandler('seekforward', () => skipAudioRef.current?.(SKIP_SECONDS));
+    } catch (e) { /* trình duyệt không hỗ trợ */ }
   }, []);
 
   // Refs cho media session callbacks
@@ -1190,6 +1199,56 @@ export default function StoryListenerApp() {
     }
   }, [chapters, isLoadingChapter, isTranslating, isPlaying, isLoadingAudio, ttsMode, currentChapterIndex, currentChunkIndex, playChunk, releaseWakeLock, createSilentAudio]);
 
+  // ============ TUA GIỌNG ĐỌC ============
+  // Dừng hẳn âm thanh đang phát (gỡ sự kiện "hết đoạn") để chuyển sang đoạn khác mà không bị phát chồng.
+  const detachPlayback = () => {
+    const a = audioRef.current;
+    if (a) { a.onended = null; a.pause(); }
+    if (utteranceRef.current) { utteranceRef.current.onend = null; utteranceRef.current.onerror = null; }
+    window.speechSynthesis?.cancel();
+    if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+  };
+
+  // Tua lùi / tiến `deltaSec` giây khi đang nghe. Edge TTS: tua trong đoạn âm thanh đang phát; quá cuối đoạn thì sang
+  // đoạn sau, quá đầu đoạn thì về đoạn trước. Giọng nhanh (Web Speech) không tua theo giây được nên nhảy theo đoạn:
+  // lùi về đầu đoạn đang đọc (hoặc đoạn trước nếu vừa mới bắt đầu), tiến sang đoạn sau.
+  const skipAudio = (deltaSec) => {
+    if (!isPlayingRef.current) return;
+    const ci = currentChapterIndexRef.current;
+    const k = currentChunkIndexRef.current;
+    const a = audioRef.current;
+    if (ttsModeRef.current === 'edge' && a && Number.isFinite(a.duration) && a.duration > 0) {
+      const target = a.currentTime + deltaSec;
+      if (target >= a.duration - 0.3) { detachPlayback(); playChunk(ci, k + 1); }
+      else if (target < 0 && k > 0) { detachPlayback(); playChunk(ci, k - 1); }
+      else { a.currentTime = Math.max(0, target); updateMediaPosition(); }
+      return;
+    }
+    let to = k + 1;
+    if (deltaSec < 0) {
+      const intoChunk = currentWordIndexRef.current - currentChunkWordOffsetRef.current;
+      to = (k === 0 || intoChunk > 8) ? k : k - 1;
+    }
+    detachPlayback();
+    playChunk(ci, to);
+  };
+  useEffect(() => { skipAudioRef.current = skipAudio; });
+
+  // Nhảy tới đoạn chứa từ số `word` (kéo thanh tua). Đang nghe thì phát luôn từ đó; đang dừng thì chỉ đặt vị trí,
+  // bấm phát sẽ đọc từ đó. Trả về chỉ số từ đầu đoạn để màn hình đọc cuộn tới.
+  const seekToWord = (word) => {
+    if (!chunkOffsets.length) return null;
+    const k = chunkOfWord(chunkOffsets, Math.max(0, word));
+    if (isPlayingRef.current) {
+      detachPlayback();
+      playChunk(currentChapterIndexRef.current, k);
+    } else {
+      setCurrentChunkIndex(k);
+      setCurrentWordIndex(chunkOffsets[k]);
+    }
+    return chunkOffsets[k];
+  };
+
   const stopAllAudio = useCallback(() => {
     if (audioRef.current) {
       audioRef.current.pause();
@@ -1529,6 +1588,11 @@ export default function StoryListenerApp() {
               disabled: isTranslating || isLoadingChapter,
               currentWordIndex,
               onToggle: playFromView,
+              onSkip: skipAudio,
+              skipSeconds: SKIP_SECONDS,
+              skipByChunk: ttsMode !== 'edge',
+              canSkip: isPlaying && !isLoadingAudio,
+              onSeek: seekToWord,
               speechRate,
               onSpeechRate: (v) => { setSpeechRate(v); audioCacheRef.current.clear(); },
               voiceGender,
