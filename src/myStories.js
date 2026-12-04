@@ -10,6 +10,11 @@ const MY_STORIES = [
     title: 'Tẫn Mệnh Giản',
     description: 'Truyện sáng tác — cập nhật từ Google Drive',
   },
+  {
+    folderId: '140bVObAjxdX4XTQeWfgYXd3gKUDL3RQw',
+    title: 'Mùa Đông Ở Tầng Ba Mươi Sáu',
+    description: 'Truyện sáng tác — cập nhật từ Google Drive',
+  },
 ];
 
 export default MY_STORIES;
