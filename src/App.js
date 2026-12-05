@@ -9,25 +9,44 @@ import { chunkOfWord } from './readerUtils';
 const EDGE_TTS_API = 'https://laibach-edge-tts-vietnamese.hf.space';
 let ownBackendAvailable = true;
 
+// fetch có giới hạn thời gian: server treo thì bỏ, không để giọng đọc đứng im mãi.
+const fetchWithTimeout = async (url, init, ms) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+const BACKEND_TIMEOUT_MS = 30000;
+
 // Gọi API của chính app trước; nếu app không có backend (host tĩnh, npm start) hoặc lỗi thì dùng server dự phòng.
 const callBackend = async (ownPath, fallbackPath, body) => {
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   let ownError = null;
   if (ownBackendAvailable) {
     try {
-      const res = await fetch(ownPath, init);
+      const res = await fetchWithTimeout(ownPath, init, BACKEND_TIMEOUT_MS);
       if (res.headers.get('x-truyen-tts')) {
         if (res.ok) return res;
         ownError = res;
-      } else {
+      } else if (res.ok || res.status === 404 || res.status === 405) {
+        // App không có /api (host tĩnh trả index.html, npm start): từ giờ đi thẳng server dự phòng.
         ownBackendAvailable = false;
+      } else {
+        // Lỗi tạm thời của Vercel (504 hết giờ, 500...) — lần sau vẫn thử server chính.
+        ownError = res;
       }
     } catch (e) {}
   }
-  const fallback = await fetch(`${EDGE_TTS_API}${fallbackPath}`, init).catch(e => { if (ownError) return ownError; throw e; });
+  const fallback = await fetchWithTimeout(`${EDGE_TTS_API}${fallbackPath}`, init, BACKEND_TIMEOUT_MS)
+    .catch(e => { if (ownError) return ownError; throw e; });
   // Cả hai cùng lỗi thì báo lỗi của server chính.
   return fallback.ok || !ownError ? fallback : ownError;
 };
+const TTS_RETRIES = 3; // số lần thử lại một đoạn khi lỗi mạng / Microsoft từ chối
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const MAX_CHUNK_SIZE = 800;
 const SKIP_SECONDS = 15; // số giây mỗi lần bấm tua
 const PREFETCH_CHUNKS = 3; // Tăng lên 3 để chạy nền mượt hơn
@@ -118,6 +137,9 @@ export default function StoryListenerApp() {
   const isPlayingRef = useRef(false);
   
   const audioCacheRef = useRef(new Map());
+  const audioPendingRef = useRef(new Map()); // đoạn đang tải dở: key → Promise<url>
+  const audioRetryRef = useRef(0); // số lần phát lại liên tiếp khi trình phát báo lỗi
+  const playGenRef = useRef(0); // tăng mỗi lần phát / dừng: yêu cầu cũ về muộn thì bỏ qua
   const chunksCacheRef = useRef(new Map());
   const translateCacheRef = useRef(new Map());
   
@@ -883,26 +905,46 @@ export default function StoryListenerApp() {
   const fetchChunkAudio = useCallback(async (chapterIdx, chunkIdx, text) => {
     const cacheKey = `${chapterIdx}_${chunkIdx}_${voiceGender}_${speechRate}_${autoTranslate ? 'tr' : 'org'}`;
     if (audioCacheRef.current.has(cacheKey)) return audioCacheRef.current.get(cacheKey);
-    
+    // Đoạn này đang được tải sẵn (prefetch) thì chờ luôn yêu cầu đó, không gọi server lần hai.
+    if (audioPendingRef.current.has(cacheKey)) return audioPendingRef.current.get(cacheKey);
+
     const rp = Math.round((speechRate - 1) * 100);
     const rateStr = rp >= 0 ? `+${rp}%` : `${rp}%`;
-    
-    const response = await callBackend('/api/tts', '/tts', { text: text.substring(0, 5000), voice: voiceGender, rate: rateStr });
-    if (!response.ok) {
-      const detail = await response.json().then(d => d.error).catch(() => '');
-      throw new Error(`HTTP ${response.status}${detail ? ` - ${detail.slice(0, 120)}` : ''}`);
-    }
-    
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    audioCacheRef.current.set(cacheKey, url);
-    
-    if (audioCacheRef.current.size > 25) {
-      const fk = audioCacheRef.current.keys().next().value;
-      URL.revokeObjectURL(audioCacheRef.current.get(fk));
-      audioCacheRef.current.delete(fk);
-    }
-    return url;
+    const body = { text: text.substring(0, 5000), voice: voiceGender, rate: rateStr };
+
+    const load = async () => {
+      let lastError = null;
+      for (let attempt = 0; attempt <= TTS_RETRIES; attempt++) {
+        if (attempt > 0) await sleep(1000 * 2 ** (attempt - 1)); // 1s, 2s, 4s
+        try {
+          const response = await callBackend('/api/tts', '/tts', body);
+          if (!response.ok) {
+            const detail = await response.json().then(d => d.error).catch(() => '');
+            lastError = new Error(`HTTP ${response.status}${detail ? ` - ${detail.slice(0, 120)}` : ''}`);
+            if (response.status === 400) break; // văn bản lỗi: thử lại cũng vậy
+            continue;
+          }
+          const blob = await response.blob();
+          // Âm thanh rỗng / cụt (mạng đứt giữa chừng) thì thử lại.
+          if (blob.size < 1000) { lastError = new Error('Âm thanh trả về bị rỗng'); continue; }
+          const url = URL.createObjectURL(blob);
+          audioCacheRef.current.set(cacheKey, url);
+          if (audioCacheRef.current.size > 25) {
+            const fk = audioCacheRef.current.keys().next().value;
+            URL.revokeObjectURL(audioCacheRef.current.get(fk));
+            audioCacheRef.current.delete(fk);
+          }
+          return url;
+        } catch (e) {
+          lastError = e.name === 'AbortError' ? new Error('Server đọc không phản hồi') : e;
+        }
+      }
+      throw lastError || new Error('Không tải được âm thanh');
+    };
+
+    const pending = load().finally(() => audioPendingRef.current.delete(cacheKey));
+    audioPendingRef.current.set(cacheKey, pending);
+    return pending;
   }, [voiceGender, speechRate, autoTranslate]);
 
   const prefetchNextChunks = useCallback(async (chapterIdx, chunkIdx) => {
@@ -1013,10 +1055,13 @@ export default function StoryListenerApp() {
     setCurrentChunkIndex(chunkIdx);
     
     if (ttsModeRef.current === 'edge') {
+      const gen = ++playGenRef.current;
       setIsLoadingAudio(true);
       try {
         const audioUrl = await fetchChunkAudio(chapterIdx, chunkIdx, chunkText);
-        
+        // Trong lúc chờ tải (có thể vài lần thử lại) người nghe đã dừng / tua / đổi chương: bỏ kết quả này.
+        if (gen !== playGenRef.current) return;
+
         if (!audioRef.current) audioRef.current = new Audio();
         audioRef.current.src = audioUrl;
         audioRef.current.playbackRate = 1;
@@ -1033,16 +1078,31 @@ export default function StoryListenerApp() {
         // 🆕 FIX: Dùng onended ổn định hơn cho background
         audioRef.current.onended = () => {
           if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+          audioRetryRef.current = 0;
           // Chuyển chunk tiếp theo - hoạt động cả khi tắt màn hình
           playChunk(chapterIdx, chunkIdx + 1);
         };
-        
+
+        // Trình phát báo lỗi giữa chừng (tệp âm thanh hỏng / bị xoá khỏi bộ nhớ đệm): tải lại đoạn này và phát tiếp,
+        // tối đa 2 lần liên tiếp rồi mới dừng.
         audioRef.current.onerror = () => {
+          if (gen !== playGenRef.current) return;
+          for (const [k, u] of audioCacheRef.current) {
+            if (u === audioUrl) { audioCacheRef.current.delete(k); URL.revokeObjectURL(u); }
+          }
+          if (audioRetryRef.current < 2) {
+            audioRetryRef.current += 1;
+            playChunk(chapterIdx, chunkIdx);
+            return;
+          }
+          audioRetryRef.current = 0;
           setIsLoadingAudio(false);
           setIsPlaying(false);
+          setErrorMsg('Không phát được đoạn này — bấm Play để thử lại');
         };
-        
+
         await audioRef.current.play();
+        if (gen !== playGenRef.current) return;
         setIsLoadingAudio(false);
         setIsPlaying(true);
         
@@ -1060,6 +1120,7 @@ export default function StoryListenerApp() {
         // Prefetch nhiều chunk hơn để chạy nền mượt
         setTimeout(() => prefetchNextChunks(chapterIdx, chunkIdx), 500);
       } catch (error) {
+        if (gen !== playGenRef.current) return; // đã dừng / chuyển đoạn khác
         setIsLoadingAudio(false);
         setIsPlaying(false);
         console.error('Edge TTS error:', error);
@@ -1168,6 +1229,7 @@ export default function StoryListenerApp() {
     }
     
     if (isPlaying || isLoadingAudio) {
+      playGenRef.current += 1; // đoạn đang tải dở về sau sẽ không tự phát
       if (ttsMode === 'edge' && audioRef.current) audioRef.current.pause();
       else window.speechSynthesis.cancel();
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
@@ -1250,6 +1312,7 @@ export default function StoryListenerApp() {
   };
 
   const stopAllAudio = useCallback(() => {
+    playGenRef.current += 1;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.onended = null;

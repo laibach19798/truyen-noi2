@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from http.server import BaseHTTPRequestHandler
 
 import edge_tts
@@ -65,7 +66,9 @@ class handler(BaseHTTPRequestHandler):
         rate = normalize_rate(data.get('rate'))
 
         last_error = None
-        for _ in range(2):
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.6 * attempt)  # Microsoft hay từ chối thoáng qua: chờ chút rồi thử lại
             try:
                 audio = asyncio.run(synthesize(text, voice, rate))
                 if audio:
