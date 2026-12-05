@@ -45,6 +45,7 @@ const callBackend = async (ownPath, fallbackPath, body) => {
   // Cả hai cùng lỗi thì báo lỗi của server chính.
   return fallback.ok || !ownError ? fallback : ownError;
 };
+const TTS_HEDGE_MS = 7000; // quá 7 giây chưa có âm thanh thì gửi thêm một yêu cầu song song
 const TTS_RETRIES = 3; // số lần thử lại một đoạn khi lỗi mạng / Microsoft từ chối
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const MAX_CHUNK_SIZE = 800;
@@ -155,6 +156,15 @@ export default function StoryListenerApp() {
   useEffect(() => { autoNextRef.current = autoNext; }, [autoNext]);
   useEffect(() => { chaptersRef.current = chapters; }, [chapters]);
   useEffect(() => { ttsModeRef.current = ttsMode; }, [ttsMode]);
+
+  // Mở truyện là "đánh thức" server đọc ngay (server nghỉ lâu thì lần gọi đầu mất 10–30 giây),
+  // để lúc bấm nghe đoạn đầu không phải chờ. Tối đa 1 lần / 4 phút.
+  const lastWarmRef = useRef(0);
+  useEffect(() => {
+    if (!story || ttsMode !== 'edge' || Date.now() - lastWarmRef.current < 4 * 60 * 1000) return;
+    lastWarmRef.current = Date.now();
+    callBackend('/api/tts', '/tts', { text: 'Xin chào', voice: 'female', rate: '+0%' }).catch(() => {});
+  }, [story, ttsMode]);
   useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => { storyRef.current = story; }, [story]);
 
@@ -912,21 +922,50 @@ export default function StoryListenerApp() {
     const rateStr = rp >= 0 ? `+${rp}%` : `${rp}%`;
     const body = { text: text.substring(0, 5000), voice: voiceGender, rate: rateStr };
 
+    // Một lần gọi server → Blob âm thanh, hoặc ném lỗi (lỗi 400 đánh dấu `fatal`: thử lại cũng vậy).
+    const requestOnce = async () => {
+      let response;
+      try {
+        response = await callBackend('/api/tts', '/tts', body);
+      } catch (e) {
+        throw e.name === 'AbortError' ? new Error('Server đọc không phản hồi') : e;
+      }
+      if (!response.ok) {
+        const detail = await response.json().then(d => d.error).catch(() => '');
+        const err = new Error(`HTTP ${response.status}${detail ? ` - ${detail.slice(0, 120)}` : ''}`);
+        err.fatal = response.status === 400;
+        throw err;
+      }
+      const blob = await response.blob();
+      // Âm thanh rỗng / cụt (mạng đứt giữa chừng) thì thử lại.
+      if (blob.size < 1000) throw new Error('Âm thanh trả về bị rỗng');
+      return blob;
+    };
+
+    // Server lúc khởi động lại (hoặc kết nối tới Microsoft bị treo) có thể mất 10–30 giây, trong khi bình thường
+    // chỉ ~1–2 giây. Quá HEDGE_MS mà chưa xong thì gửi thêm một yêu cầu song song, lấy cái nào về trước.
+    // Có lỗi mà không còn yêu cầu nào đang chạy thì báo lỗi luôn để vòng thử lại (có nghỉ) xử lý.
+    const requestHedged = () => new Promise((resolve, reject) => {
+      let running = 0, done = false;
+      let hedgeTimer = null;
+      const finish = (fn, v) => { if (done) return; done = true; clearTimeout(hedgeTimer); fn(v); };
+      const start = () => {
+        running += 1;
+        requestOnce().then(blob => finish(resolve, blob), err => {
+          running -= 1;
+          if (err.fatal || running === 0) finish(reject, err);
+        });
+      };
+      start();
+      hedgeTimer = setTimeout(() => { if (!done) start(); }, TTS_HEDGE_MS);
+    });
+
     const load = async () => {
       let lastError = null;
       for (let attempt = 0; attempt <= TTS_RETRIES; attempt++) {
         if (attempt > 0) await sleep(1000 * 2 ** (attempt - 1)); // 1s, 2s, 4s
         try {
-          const response = await callBackend('/api/tts', '/tts', body);
-          if (!response.ok) {
-            const detail = await response.json().then(d => d.error).catch(() => '');
-            lastError = new Error(`HTTP ${response.status}${detail ? ` - ${detail.slice(0, 120)}` : ''}`);
-            if (response.status === 400) break; // văn bản lỗi: thử lại cũng vậy
-            continue;
-          }
-          const blob = await response.blob();
-          // Âm thanh rỗng / cụt (mạng đứt giữa chừng) thì thử lại.
-          if (blob.size < 1000) { lastError = new Error('Âm thanh trả về bị rỗng'); continue; }
+          const blob = await requestHedged();
           const url = URL.createObjectURL(blob);
           audioCacheRef.current.set(cacheKey, url);
           if (audioCacheRef.current.size > 25) {
@@ -936,7 +975,8 @@ export default function StoryListenerApp() {
           }
           return url;
         } catch (e) {
-          lastError = e.name === 'AbortError' ? new Error('Server đọc không phản hồi') : e;
+          lastError = e;
+          if (e.fatal) break; // văn bản lỗi: thử lại cũng vậy
         }
       }
       throw lastError || new Error('Không tải được âm thanh');
@@ -947,22 +987,31 @@ export default function StoryListenerApp() {
     return pending;
   }, [voiceGender, speechRate, autoTranslate]);
 
+  // Tải sẵn PREFETCH_CHUNKS đoạn kế tiếp (sang cả chương sau), lần lượt từng đoạn: gọi song song dễ làm Vercel
+  // bật thêm máy chủ mới, mà máy chủ mới khởi động mất 10–30 giây.
   const prefetchNextChunks = useCallback(async (chapterIdx, chunkIdx) => {
     const chunks = getChunksForChapter(chapterIdx);
+    const jobs = [];
     for (let i = 1; i <= PREFETCH_CHUNKS; i++) {
       const ni = chunkIdx + i;
       if (ni < chunks.length) {
-        try { await fetchChunkAudio(chapterIdx, ni, chunks[ni]); } catch (e) {}
+        jobs.push(() => fetchChunkAudio(chapterIdx, ni, chunks[ni]));
       } else {
-        // Prefetch chapter kế tiếp
-        const nextChapterChunks = getChunksForChapter(chapterIdx + 1);
         const offsetNext = ni - chunks.length;
-        if (offsetNext < nextChapterChunks.length) {
-          try { await fetchChunkAudio(chapterIdx + 1, offsetNext, nextChapterChunks[offsetNext]); } catch (e) {}
-        }
+        jobs.push(async () => {
+          // Chương sau chưa tải nội dung (thư mục Drive, trang web) thì tải trước để có chữ mà đọc sẵn.
+          if (!(await ensureChapterLoaded(chapterIdx + 1).catch(() => false))) return;
+          const nextChapterChunks = getChunksForChapter(chapterIdx + 1);
+          if (offsetNext < nextChapterChunks.length) {
+            await fetchChunkAudio(chapterIdx + 1, offsetNext, nextChapterChunks[offsetNext]);
+          }
+        });
       }
     }
-  }, [fetchChunkAudio, getChunksForChapter]);
+    for (const job of jobs) {
+      try { await job(); } catch (e) {}
+    }
+  }, [fetchChunkAudio, getChunksForChapter, ensureChapterLoaded]);
 
   const startWordHighlight = useCallback(() => {
     if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
@@ -1117,8 +1166,8 @@ export default function StoryListenerApp() {
           navigator.mediaSession.playbackState = 'playing';
         }
         
-        // Prefetch nhiều chunk hơn để chạy nền mượt
-        setTimeout(() => prefetchNextChunks(chapterIdx, chunkIdx), 500);
+        // Tải sẵn các đoạn sau ngay lúc đoạn này bắt đầu phát (không hẹn giờ: tắt màn hình thì hẹn giờ bị hoãn).
+        prefetchNextChunks(chapterIdx, chunkIdx);
       } catch (error) {
         if (gen !== playGenRef.current) return; // đã dừng / chuyển đoạn khác
         setIsLoadingAudio(false);

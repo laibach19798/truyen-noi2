@@ -24,9 +24,12 @@ def normalize_rate(rate):
     return rate if rate.endswith('%') else rate + '%'
 
 
+# Kết nối tới Microsoft thỉnh thoảng bị treo: đặt hạn ngắn (mặc định 10s / 60s) để bỏ sớm và thử lại.
 async def synthesize(text, voice, rate):
     audio = bytearray()
-    async for chunk in edge_tts.Communicate(text=text, voice=voice, rate=rate).stream():
+    async for chunk in edge_tts.Communicate(
+        text=text, voice=voice, rate=rate, connect_timeout=5, receive_timeout=15
+    ).stream():
         if chunk['type'] == 'audio':
             audio += chunk['data']
     return bytes(audio)
