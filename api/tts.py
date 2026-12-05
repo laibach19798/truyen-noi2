@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from http.server import BaseHTTPRequestHandler
 
 import edge_tts
@@ -23,9 +24,12 @@ def normalize_rate(rate):
     return rate if rate.endswith('%') else rate + '%'
 
 
+# Kết nối tới Microsoft thỉnh thoảng bị treo: đặt hạn ngắn (mặc định 10s / 60s) để bỏ sớm và thử lại.
 async def synthesize(text, voice, rate):
     audio = bytearray()
-    async for chunk in edge_tts.Communicate(text=text, voice=voice, rate=rate).stream():
+    async for chunk in edge_tts.Communicate(
+        text=text, voice=voice, rate=rate, connect_timeout=5, receive_timeout=15
+    ).stream():
         if chunk['type'] == 'audio':
             audio += chunk['data']
     return bytes(audio)
@@ -65,7 +69,9 @@ class handler(BaseHTTPRequestHandler):
         rate = normalize_rate(data.get('rate'))
 
         last_error = None
-        for _ in range(2):
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.6 * attempt)  # Microsoft hay từ chối thoáng qua: chờ chút rồi thử lại
             try:
                 audio = asyncio.run(synthesize(text, voice, rate))
                 if audio:
