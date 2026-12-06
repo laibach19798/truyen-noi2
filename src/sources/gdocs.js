@@ -67,9 +67,14 @@ const readChapterTitle = (raw) => {
     : { n: null, title: text };
 };
 
+const normalize = (t) => t.toLowerCase().replace(/^\s*truyện\s*:\s*/, '').replace(/\s+/g, ' ').trim();
+
 // Đọc trang liệt kê thư mục (embeddedfolderview): chỉ lấy các Google Docs, xếp theo số chương.
+// Thư mục có tệp chương đánh số thì bỏ các tài liệu khác (dàn ý, hồ sơ nhân vật, lộ trình...), để không lộ lên web.
+// Tên tệp kiểu "Chương 1: Tên chương - Tên truyện" thì bỏ phần "- Tên truyện".
 export function parseDriveFolder(html) {
   const doc = parseHtml(html);
+  const folderName = normalize(doc.querySelector('title')?.textContent || '');
   const entries = [];
   doc.querySelectorAll('.flip-entry').forEach((el, i) => {
     const id = (el.id || '').replace(/^entry-/, '');
@@ -77,9 +82,22 @@ export function parseDriveFolder(html) {
     const icon = el.querySelector('.flip-entry-list-icon img')?.getAttribute('src') || '';
     if (id && raw && icon.includes('google-apps.document')) entries.push({ id, i, ...readChapterTitle(raw) });
   });
-  return entries
+  const numbered = entries.filter((e) => e.n !== null);
+  const kept = numbered.length ? numbered : entries;
+
+  const suffixOf = (t) => { const m = t.match(/\s[-–—]\s([^-–—]+)$/); return m ? m[1].trim() : null; };
+  const suffixes = numbered.map((e) => suffixOf(e.title));
+  const shared = suffixes.length >= 2 && suffixes.every((x) => x && normalize(x) === normalize(suffixes[0]));
+  const strip = (t) => {
+    const sfx = suffixOf(t);
+    if (!sfx) return t;
+    const isStoryName = shared || (folderName && folderName.includes(normalize(sfx)));
+    return isStoryName ? t.slice(0, t.length - sfx.length).replace(/\s[-–—]\s$/, '').trim() : t;
+  };
+
+  return kept
     .sort((a, b) => (a.n ?? Infinity) - (b.n ?? Infinity) || a.i - b.i)
-    .map((e) => ({ title: e.title, url: docExportUrl(e.id) }));
+    .map((e) => ({ title: e.n !== null ? strip(e.title) : e.title, url: docExportUrl(e.id) }));
 }
 
 export async function listDriveFolder(folderId) {
@@ -95,7 +113,12 @@ export async function loadDriveChapter(url) {
   const { html: text } = await fetchHtml(`${url}&t=${Date.now()}`);
   if (/^\s*</.test(text)) throw new Error('Chương chưa mở quyền "Bất kỳ ai có đường liên kết đều xem được"');
   const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
-  const first = lines.findIndex((l) => l.trim());
+  let first = lines.findIndex((l) => l.trim());
+  // Dòng tên truyện đứng trên tiêu đề chương ("MÙA HẠ..." rồi "Chương 1: ...") thì bỏ, để không đọc lặp mỗi chương.
+  if (first >= 0 && !matchChapterLine(lines[first].trim()) && lines[first].trim().length < 120) {
+    const second = lines.findIndex((l, i) => i > first && l.trim());
+    if (second > 0 && matchChapterLine(lines[second].trim())) first = second;
+  }
   const heading = first >= 0 && matchChapterLine(lines[first].trim());
   const body = (heading ? lines.slice(first + 1) : lines).map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return { title: heading ? readChapterTitle(lines[first]).title : '', content: body, nextUrl: '' };
