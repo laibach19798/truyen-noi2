@@ -20,14 +20,16 @@ const fetchWithTimeout = async (url, init, ms) => {
   }
 };
 const BACKEND_TIMEOUT_MS = 30000;
+// Microsoft hiện trả giọng đọc chậm ngang thời lượng âm thanh (đoạn 40 giây ≈ 30–40 giây chờ), nên hạn chờ phải dài.
+const TTS_TIMEOUT_MS = 90000;
 
 // Gọi API của chính app trước; nếu app không có backend (host tĩnh, npm start) hoặc lỗi thì dùng server dự phòng.
-const callBackend = async (ownPath, fallbackPath, body) => {
+const callBackend = async (ownPath, fallbackPath, body, timeoutMs = BACKEND_TIMEOUT_MS) => {
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   let ownError = null;
   if (ownBackendAvailable) {
     try {
-      const res = await fetchWithTimeout(ownPath, init, BACKEND_TIMEOUT_MS);
+      const res = await fetchWithTimeout(ownPath, init, timeoutMs);
       if (res.headers.get('x-truyen-tts')) {
         if (res.ok) return res;
         ownError = res;
@@ -40,17 +42,18 @@ const callBackend = async (ownPath, fallbackPath, body) => {
       }
     } catch (e) {}
   }
-  const fallback = await fetchWithTimeout(`${EDGE_TTS_API}${fallbackPath}`, init, BACKEND_TIMEOUT_MS)
+  const fallback = await fetchWithTimeout(`${EDGE_TTS_API}${fallbackPath}`, init, timeoutMs)
     .catch(e => { if (ownError) return ownError; throw e; });
   // Cả hai cùng lỗi thì báo lỗi của server chính.
   return fallback.ok || !ownError ? fallback : ownError;
 };
-const TTS_HEDGE_MS = 7000; // quá 7 giây chưa có âm thanh thì gửi thêm một yêu cầu song song
 const TTS_RETRIES = 3; // số lần thử lại một đoạn khi lỗi mạng / Microsoft từ chối
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const MAX_CHUNK_SIZE = 800;
+// Đoạn ngắn thì Microsoft trả nhanh hơn (thời gian chờ tỉ lệ với độ dài), nên bấm nghe là có tiếng sớm hơn.
+const MAX_CHUNK_SIZE = 350;
 const SKIP_SECONDS = 15; // số giây mỗi lần bấm tua
-const PREFETCH_CHUNKS = 3; // Tăng lên 3 để chạy nền mượt hơn
+const PREFETCH_CHUNKS = 5; // tải sẵn 5 đoạn kế tiếp
+const PREFETCH_PARALLEL = 3; // số đoạn tải cùng lúc
 const TRANSLATE_BATCH_SIZE = 1500;
 const MAX_PARALLEL_TRANSLATES = 3;
 const LIBRARY_KEY = 'library_v1';
@@ -926,7 +929,7 @@ export default function StoryListenerApp() {
     const requestOnce = async () => {
       let response;
       try {
-        response = await callBackend('/api/tts', '/tts', body);
+        response = await callBackend('/api/tts', '/tts', body, TTS_TIMEOUT_MS);
       } catch (e) {
         throw e.name === 'AbortError' ? new Error('Server đọc không phản hồi') : e;
       }
@@ -942,30 +945,12 @@ export default function StoryListenerApp() {
       return blob;
     };
 
-    // Server lúc khởi động lại (hoặc kết nối tới Microsoft bị treo) có thể mất 10–30 giây, trong khi bình thường
-    // chỉ ~1–2 giây. Quá HEDGE_MS mà chưa xong thì gửi thêm một yêu cầu song song, lấy cái nào về trước.
-    // Có lỗi mà không còn yêu cầu nào đang chạy thì báo lỗi luôn để vòng thử lại (có nghỉ) xử lý.
-    const requestHedged = () => new Promise((resolve, reject) => {
-      let running = 0, done = false;
-      let hedgeTimer = null;
-      const finish = (fn, v) => { if (done) return; done = true; clearTimeout(hedgeTimer); fn(v); };
-      const start = () => {
-        running += 1;
-        requestOnce().then(blob => finish(resolve, blob), err => {
-          running -= 1;
-          if (err.fatal || running === 0) finish(reject, err);
-        });
-      };
-      start();
-      hedgeTimer = setTimeout(() => { if (!done) start(); }, TTS_HEDGE_MS);
-    });
-
     const load = async () => {
       let lastError = null;
       for (let attempt = 0; attempt <= TTS_RETRIES; attempt++) {
         if (attempt > 0) await sleep(1000 * 2 ** (attempt - 1)); // 1s, 2s, 4s
         try {
-          const blob = await requestHedged();
+          const blob = await requestOnce();
           const url = URL.createObjectURL(blob);
           audioCacheRef.current.set(cacheKey, url);
           if (audioCacheRef.current.size > 25) {
@@ -987,8 +972,9 @@ export default function StoryListenerApp() {
     return pending;
   }, [voiceGender, speechRate, autoTranslate]);
 
-  // Tải sẵn PREFETCH_CHUNKS đoạn kế tiếp (sang cả chương sau), lần lượt từng đoạn: gọi song song dễ làm Vercel
-  // bật thêm máy chủ mới, mà máy chủ mới khởi động mất 10–30 giây.
+  // Tải sẵn PREFETCH_CHUNKS đoạn kế tiếp (sang cả chương sau), PREFETCH_PARALLEL đoạn cùng lúc, đoạn gần trước.
+  // Microsoft giờ tạo giọng chậm ngang (hoặc chậm hơn) tốc độ nghe, tải từng đoạn một thì không kịp;
+  // 3 đoạn cùng lúc đo được ~2,4 lần tốc độ nghe.
   const prefetchNextChunks = useCallback(async (chapterIdx, chunkIdx) => {
     const chunks = getChunksForChapter(chapterIdx);
     const jobs = [];
@@ -1008,9 +994,14 @@ export default function StoryListenerApp() {
         });
       }
     }
-    for (const job of jobs) {
-      try { await job(); } catch (e) {}
-    }
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length) {
+        const job = jobs[next++];
+        try { await job(); } catch (e) {}
+      }
+    };
+    await Promise.all(Array.from({ length: PREFETCH_PARALLEL }, worker));
   }, [fetchChunkAudio, getChunksForChapter, ensureChapterLoaded]);
 
   const startWordHighlight = useCallback(() => {
@@ -1108,6 +1099,8 @@ export default function StoryListenerApp() {
     if (ttsModeRef.current === 'edge') {
       const gen = ++playGenRef.current;
       setIsLoadingAudio(true);
+      // Tải sẵn các đoạn sau ngay từ bây giờ, song song với đoạn này (đoạn đã tải / đang tải thì không gọi lại).
+      prefetchNextChunks(chapterIdx, chunkIdx);
       try {
         const audioUrl = await fetchChunkAudio(chapterIdx, chunkIdx, chunkText);
         // Trong lúc chờ tải (có thể vài lần thử lại) người nghe đã dừng / tua / đổi chương: bỏ kết quả này.
@@ -1168,8 +1161,6 @@ export default function StoryListenerApp() {
           navigator.mediaSession.playbackState = 'playing';
         }
         
-        // Tải sẵn các đoạn sau ngay lúc đoạn này bắt đầu phát (không hẹn giờ: tắt màn hình thì hẹn giờ bị hoãn).
-        prefetchNextChunks(chapterIdx, chunkIdx);
       } catch (error) {
         if (gen !== playGenRef.current) return; // đã dừng / chuyển đoạn khác
         setIsLoadingAudio(false);
