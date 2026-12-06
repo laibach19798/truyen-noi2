@@ -15,8 +15,35 @@ test('liệt kê thư mục: chỉ lấy Google Docs, xếp theo số chương, 
     { title: 'Chương 1: Mực Tro', url: docExportUrl('eee') },
     { title: 'Chương 2: Tro Lạnh', url: docExportUrl('aaa') },
     { title: 'Chương 10: Vết Bầm', url: docExportUrl('bbb') },
-    { title: 'Dàn ý', url: docExportUrl('ddd') },
   ]);
+});
+
+test('bỏ tài liệu không phải chương và hậu tố tên truyện', () => {
+  const html = '<html><head><title>Truyện: Mùa Hạ Không Trở Lại</title></head><body>' + [
+    entry('s1', 'Story Bible &amp; Hồ Sơ Nhân Vật - Mùa Hạ Không Trở Lại'),
+    entry('c2', 'Chương 2: Mưa Phùn - Mùa Hạ Không Trở Lại'),
+    entry('c1', 'Chương 1: Tiếng Còi Tan Ca - Mùa Hạ Không Trở Lại'),
+    entry('r1', 'Lộ Trình 100 Chương &amp; Bảng Lưu Neo'),
+  ].join('') + '</body></html>';
+  expect(parseDriveFolder(html)).toEqual([
+    { title: 'Chương 1: Tiếng Còi Tan Ca', url: docExportUrl('c1') },
+    { title: 'Chương 2: Mưa Phùn', url: docExportUrl('c2') },
+  ]);
+});
+
+test('một chương: bỏ hậu tố trùng tên thư mục, giữ gạch ngang trong tên chương', () => {
+  const html = '<html><head><title>Mùa Hạ Không Trở Lại</title></head><body>'
+    + entry('c1', 'Chương 1: Tiếng Còi - Mùa Hạ Không Trở Lại')
+    + entry('c9', 'Chương 9: Bắc - Nam') + '</body></html>';
+  expect(parseDriveFolder(html)).toEqual([
+    { title: 'Chương 1: Tiếng Còi', url: docExportUrl('c1') },
+    { title: 'Chương 9: Bắc - Nam', url: docExportUrl('c9') },
+  ]);
+});
+
+test('thư mục chỉ có tài liệu không đánh số thì vẫn liệt kê', () => {
+  const html = '<html><body>' + entry('a', 'Mở đầu') + entry('b', 'Kết') + '</body></html>';
+  expect(parseDriveFolder(html).map((c) => c.title)).toEqual(['Mở đầu', 'Kết']);
 });
 
 test('thư mục không có tài liệu', () => {

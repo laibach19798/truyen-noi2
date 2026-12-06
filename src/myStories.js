@@ -4,6 +4,7 @@
 //  - Một Google Docs chứa nhiều chương: { id, title, description }.
 //    id là đoạn giữa docs.google.com/document/d/ và /edit trong link.
 // Thư mục / tài liệu phải mở quyền "Bất kỳ ai có đường liên kết đều xem được".
+// Trong thư mục, chỉ tệp tên "Chương N: ..." được đưa lên web; dàn ý, hồ sơ nhân vật... bị bỏ qua.
 const MY_STORIES = [
   {
     folderId: '1RG0VaKDApKgUY5oPHPb4NwAoxIOCKk_G',
@@ -13,6 +14,11 @@ const MY_STORIES = [
   {
     folderId: '140bVObAjxdX4XTQeWfgYXd3gKUDL3RQw',
     title: 'Mùa Đông Ở Tầng Ba Mươi Sáu',
+    description: 'Truyện sáng tác — cập nhật từ Google Drive',
+  },
+  {
+    folderId: '1sbSgvpFLjwSe-tmPBdl9ebOrfWtx5Cu9',
+    title: 'Mùa Hạ Không Trở Lại Bắc Thăng Long',
     description: 'Truyện sáng tác — cập nhật từ Google Drive',
   },
 ];
