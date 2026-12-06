@@ -1058,12 +1058,14 @@ export default function StoryListenerApp() {
     const chunks = getChunksForChapter(chapterIdx);
     
     if (chunkIdx >= chunks.length) {
+      // Sang chương sau: phát ngay, không hẹn giờ — tắt màn hình thì điện thoại hoãn hẹn giờ rất lâu
+      // (Chrome Android tới 1 phút, iPhone có khi tới lúc mở màn hình), giọng đọc sẽ đứng giữa hai chương.
       if (autoNextRef.current && chapterIdx + 1 < chaptersRef.current.length) {
         setCurrentChapterIndex(chapterIdx + 1);
         setCurrentChunkIndex(0);
         setIsLoadingAudio(true);
         ensureChapterLoaded(chapterIdx + 1)
-          .then(() => setTimeout(() => playChunk(chapterIdx + 1, 0), 300))
+          .then(() => playChunk(chapterIdx + 1, 0))
           .catch(e => {
             setIsLoadingAudio(false);
             setIsPlaying(false);
@@ -1076,7 +1078,7 @@ export default function StoryListenerApp() {
           if (added > 0) {
             setCurrentChapterIndex(chapterIdx + 1);
             setCurrentChunkIndex(0);
-            setTimeout(() => playChunk(chapterIdx + 1, 0), 300);
+            playChunk(chapterIdx + 1, 0);
           } else {
             setIsLoadingAudio(false);
             setIsPlaying(false);
@@ -1197,7 +1199,7 @@ export default function StoryListenerApp() {
         setCurrentChapterIndex(chapterIdx + 1);
         setCurrentChunkIndex(0);
         ensureChapterLoaded(chapterIdx + 1)
-          .then(() => setTimeout(() => playChunkWebSpeech(chapterIdx + 1, 0), 300))
+          .then(() => playChunkWebSpeech(chapterIdx + 1, 0))
           .catch(e => {
             setIsPlaying(false);
             setErrorMsg('Không tải được chương tiếp: ' + e.message);
@@ -1207,7 +1209,7 @@ export default function StoryListenerApp() {
           if (added > 0) {
             setCurrentChapterIndex(chapterIdx + 1);
             setCurrentChunkIndex(0);
-            setTimeout(() => playChunkWebSpeech(chapterIdx + 1, 0), 300);
+            playChunkWebSpeech(chapterIdx + 1, 0);
           } else {
             setIsPlaying(false);
             releaseWakeLock();
