@@ -69,9 +69,9 @@ class handler(BaseHTTPRequestHandler):
         rate = normalize_rate(data.get('rate'))
 
         last_error = None
-        for attempt in range(3):
+        for attempt in range(4):
             if attempt:
-                time.sleep(0.6 * attempt)  # Microsoft hay từ chối thoáng qua: chờ chút rồi thử lại
+                time.sleep(0.6 * attempt)  # Microsoft hay trả "No audio was received": chờ chút rồi thử lại
             try:
                 audio = asyncio.run(synthesize(text, voice, rate))
                 if audio:
