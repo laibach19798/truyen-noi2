@@ -21,6 +21,11 @@ const MY_STORIES = [
     title: 'Mùa Hạ Không Trở Lại Bắc Thăng Long',
     description: 'Truyện sáng tác — cập nhật từ Google Drive',
   },
+  {
+    folderId: '1PePRog5n-9k_BmTpxdeLa0VDJP5t7Tun',
+    title: 'Nhân Quả Cân',
+    description: 'Tiên hiệp — Mệnh Tuyến Khổ Hải',
+  },
 ];
 
 export default MY_STORIES;
