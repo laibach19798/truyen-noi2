@@ -26,6 +26,11 @@ const MY_STORIES = [
     title: 'Nhân Quả Cân',
     description: 'Tiên hiệp — Mệnh Tuyến Khổ Hải',
   },
+  {
+    folderId: '1VUqn7t-j15dO63A0Zy5gaql7jpVIbt44',
+    title: 'Đèn Vàng Cuối Ngõ',
+    description: 'Truyện sáng tác — cập nhật từ Google Drive',
+  },
 ];
 
 export default MY_STORIES;
