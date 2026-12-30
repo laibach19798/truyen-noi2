@@ -25,3 +25,10 @@ test('tài liệu không có tiêu đề chương thành một chương', () => 
   expect(splitDocChapters('Một truyện ngắn.\nHết.')).toEqual([{ title: 'Toàn văn', content: 'Một truyện ngắn.\nHết.' }]);
   expect(splitDocChapters('  \n ')).toEqual([]);
 });
+
+test('tài liệu nhiều chương: bỏ Bảng lưu neo ở cuối từng chương', () => {
+  expect(splitDocChapters('Chương 1: A\nMột.\nĐộ dài: ~4.000 chữ\nBảng lưu neo, chương 1\nGhi chú.\nChương 2: B\nHai.')).toEqual([
+    { title: 'Chương 1: A', content: 'Một.' },
+    { title: 'Chương 2: B', content: 'Hai.' },
+  ]);
+});

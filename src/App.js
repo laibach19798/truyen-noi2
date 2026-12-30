@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Play, Upload, Loader, Volume2, Sun, Moon, Zap, Sparkles, Search, Globe, BookOpen, Trash2 } from 'lucide-react';
-import { loadFromUrl, loadChapter, searchStories, DEFAULT_SEARCH_ORIGIN, getCustomProxy, setCustomProxy, loadGoogleDoc, googleDocUrl, listDriveFolder, driveFolderUrl, listLocalStories, loadLocalStory } from './sources';
+import { loadFromUrl, loadChapter, searchStories, DEFAULT_SEARCH_ORIGIN, getCustomProxy, setCustomProxy, loadGoogleDoc, googleDocUrl, listDriveFolder, driveFolderUrl, shownChapterTitle, listLocalStories, loadLocalStory } from './sources';
 import MY_STORIES from './myStories';
 import Reader from './Reader';
-import { chunkOfWord } from './readerUtils';
+import { chunkOfWord, toSpeech } from './readerUtils';
 
 // Server đọc/dịch dự phòng (Hugging Face). Ưu tiên /api/tts, /api/translate chạy cùng app trên Vercel.
 const EDGE_TTS_API = 'https://laibach-edge-tts-vietnamese.hf.space';
@@ -80,6 +80,10 @@ const saveLibrary = (entries) => {
 const readLibrary = () => {
   try { return JSON.parse(localStorage.getItem(LIBRARY_KEY) || '[]'); } catch (e) { return []; }
 };
+
+// Tên chương để hiện. `title` là tên trong danh sách (tên tệp trên Drive), dùng để so khi cập nhật chương;
+// `shownTitle` chỉ có khi tài liệu mở ra thấy ghi một tên khác.
+const titleOf = (chapter) => chapter?.shownTitle || chapter?.title || '';
 
 export default function StoryListenerApp() {
   const [chapters, setChapters] = useState([]);
@@ -639,6 +643,7 @@ export default function StoryListenerApp() {
       content: data.content,
       nextUrl: data.nextUrl,
     };
+    if (storyRef.current?.mode === 'gdrive') updated[idx].shownTitle = shownChapterTitle(updated[idx].title, data.title);
     if (follow && idx === updated.length - 1 && data.nextUrl && !updated.some(c => c.url === data.nextUrl)) {
       updated.push({ title: `Chương tiếp theo (${idx + 2})`, url: data.nextUrl });
     }
@@ -895,6 +900,7 @@ export default function StoryListenerApp() {
 
   // Lưu tiến độ nghe vào tủ truyện.
   const chapterCount = chapters.length;
+  const currentTitle = titleOf(chapters[currentChapterIndex]);
   useEffect(() => {
     if (!story) return;
     const list = chaptersRef.current;
@@ -902,7 +908,7 @@ export default function StoryListenerApp() {
       ...story,
       chapters: list.map(({ title, url, synthetic }) => (synthetic ? { title, url, synthetic } : { title, url })),
       lastIndex: currentChapterIndex,
-      lastTitle: list[currentChapterIndex]?.title || '',
+      lastTitle: titleOf(list[currentChapterIndex]),
       updatedAt: Date.now(),
     };
     setLibrary(prev => {
@@ -910,7 +916,7 @@ export default function StoryListenerApp() {
       saveLibrary(next);
       return next;
     });
-  }, [story, currentChapterIndex, chapterCount]);
+  }, [story, currentChapterIndex, chapterCount, currentTitle]);
 
   useEffect(() => { try { localStorage.setItem('searchOrigin', searchOrigin); } catch (e) {} }, [searchOrigin]);
 
@@ -921,9 +927,11 @@ export default function StoryListenerApp() {
     // Đoạn này đang được tải sẵn (prefetch) thì chờ luôn yêu cầu đó, không gọi server lần hai.
     if (audioPendingRef.current.has(cacheKey)) return audioPendingRef.current.get(cacheKey);
 
+    const speech = toSpeech(text).trim();
+    if (!speech) return SILENT_WAV; // đoạn chỉ có dấu ngắt cảnh: lặng một nhịp rồi sang đoạn sau
     const rp = Math.round((speechRate - 1) * 100);
     const rateStr = rp >= 0 ? `+${rp}%` : `${rp}%`;
-    const body = { text: text.substring(0, 5000), voice: voiceGender, rate: rateStr };
+    const body = { text: speech.substring(0, 5000), voice: voiceGender, rate: rateStr };
 
     // Một lần gọi server → Blob âm thanh, hoặc ném lỗi (lỗi 400 đánh dấu `fatal`: thử lại cũng vậy).
     const requestOnce = async () => {
@@ -1153,7 +1161,7 @@ export default function StoryListenerApp() {
         // 🆕 Kích hoạt Wake Lock + Media Session
         await requestWakeLock();
         setupMediaSession(
-          chaptersRef.current[chapterIdx]?.title,
+          titleOf(chaptersRef.current[chapterIdx]),
           chapterIdx + 1,
           chaptersRef.current.length
         );
@@ -1215,6 +1223,8 @@ export default function StoryListenerApp() {
     }
     
     const chunkText = chunks[chunkIdx];
+    const speech = toSpeech(chunkText);
+    if (!speech.trim()) { playChunkWebSpeech(chapterIdx, chunkIdx + 1); return; } // đoạn chỉ có dấu ngắt cảnh
     const cw = splitIntoWords(chunkText);
     currentChunkWordsRef.current = cw;
     let offset = 0;
@@ -1224,7 +1234,7 @@ export default function StoryListenerApp() {
     
     if (window.speechSynthesis.speaking) window.speechSynthesis.cancel();
     
-    utteranceRef.current = new SpeechSynthesisUtterance(chunkText);
+    utteranceRef.current = new SpeechSynthesisUtterance(speech);
     utteranceRef.current.lang = 'vi-VN';
     utteranceRef.current.rate = speechRate;
     utteranceRef.current.pitch = voiceGender === 'female' ? 1.1 : 0.85;
@@ -1255,7 +1265,7 @@ export default function StoryListenerApp() {
     window.speechSynthesis.speak(utteranceRef.current);
     setIsPlaying(true);
     requestWakeLock();
-    setupMediaSession(chaptersRef.current[chapterIdx]?.title, chapterIdx + 1, chaptersRef.current.length);
+    setupMediaSession(titleOf(chaptersRef.current[chapterIdx]), chapterIdx + 1, chaptersRef.current.length);
   }, [getChunksForChapter, splitIntoWords, speechRate, voiceGender, requestWakeLock, releaseWakeLock, setupMediaSession, ensureChapterLoaded]);
 
   // startChunk (tuỳ chọn): bắt đầu đọc từ đoạn này thay vì đoạn đang dừng.
@@ -1420,13 +1430,16 @@ export default function StoryListenerApp() {
   }, [releaseWakeLock]);
 
   // Truyện của tôi / truyện sáng tác đã gỡ khỏi web thì không hiện trong tủ truyện nữa.
+  // Truyện của tôi thì lấy tên và mô tả đang khai trong myStories.js, để đổi tên truyện là tủ truyện đổi theo.
+  const myStoryOf = (e) => MY_STORIES.find(d => (e.mode === 'gdoc' && d.id === e.docId) || (e.mode === 'gdrive' && d.folderId === e.folderId));
   const visibleLibrary = library.filter(e =>
-    (e.mode !== 'gdoc' || MY_STORIES.some(d => d.id === e.docId)) &&
-    (e.mode !== 'gdrive' || MY_STORIES.some(d => d.folderId === e.folderId)) &&
-    (e.mode !== 'local' || localStories.some(s => s.slug === e.slug)));
+    ((e.mode !== 'gdoc' && e.mode !== 'gdrive') || myStoryOf(e)) &&
+    (e.mode !== 'local' || localStories.some(s => s.slug === e.slug)))
+    .map(e => { const mine = myStoryOf(e); return mine ? { ...e, title: mine.title, description: mine.description || '' } : e; });
 
   const currentChapter = chapters[currentChapterIndex] || {};
   const { words: chapterWords, chunkOffsets, breakStarts, softStarts } = allWordsOfChapter;
+  const readerChapters = useMemo(() => chapters.map(c => ({ ...c, title: titleOf(c) })), [chapters]);
 
   // Đóng truyện đang mở, về trang chủ.
   const closeStory = () => {
@@ -1671,7 +1684,7 @@ export default function StoryListenerApp() {
           <Reader
             storyKey={story?.sourceUrl || story?.title || 'story'}
             storyTitle={story?.title || ''}
-            chapters={chapters}
+            chapters={readerChapters}
             chapterIndex={currentChapterIndex}
             text={readerText}
             words={readerNeedsTranslation && !translatedChapter ? [] : chapterWords}

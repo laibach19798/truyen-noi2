@@ -101,4 +101,4 @@ export async function searchStories(query, origin = DEFAULT_SEARCH_ORIGIN) {
   return truyenfullAdapter.parseSearch(parseHtml(html), url);
 }
 
-export { loadGoogleDoc, googleDocUrl, listDriveFolder, driveFolderUrl } from './gdocs';
+export { loadGoogleDoc, googleDocUrl, listDriveFolder, driveFolderUrl, shownChapterTitle } from './gdocs';

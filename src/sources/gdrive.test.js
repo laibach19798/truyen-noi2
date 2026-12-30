@@ -1,4 +1,4 @@
-import { parseDriveFolder, docExportUrl } from './gdocs';
+import { parseDriveFolder, docExportUrl, shownChapterTitle } from './gdocs';
 
 const entry = (id, title, type = 'document') =>
   `<div class="flip-entry" id="entry-${id}"><div class="flip-entry-info"><a href="#"><div class="flip-entry-list-icon"><img src="https://drive-thirdparty.googleusercontent.com/16/type/application/vnd.google-apps.${type}" alt=""/></div><div class="flip-entry-title">${title}</div></a></div></div>`;
@@ -48,4 +48,15 @@ test('thư mục chỉ có tài liệu không đánh số thì vẫn liệt kê'
 
 test('thư mục không có tài liệu', () => {
   expect(parseDriveFolder('<html><body></body></html>')).toEqual([]);
+});
+
+test('tên chương để hiện: theo tên tệp, trừ khi tài liệu ghi một tên khác hẳn', () => {
+  expect(shownChapterTitle('Chương 1: Đĩa Cân Lệch', 'Chương 1: Chí bảo xuất thế')).toBe('Chương 1: Chí bảo xuất thế');
+  // Chỉ khác chữ hoa, dấu câu, phần đuôi: giữ tên tệp.
+  expect(shownChapterTitle('Chương 2: Bàn làm việc', 'Chương 2: BÀN LÀM VIỆC.')).toBe('Chương 2: Bàn làm việc');
+  expect(shownChapterTitle('Chương 2: Mưa Phùn', 'Chương 2: Mưa Phùn - Mùa Hạ Không Trở Lại')).toBe('Chương 2: Mưa Phùn');
+  // Tài liệu không ghi tên chương, hoặc ghi nhầm số: giữ tên tệp.
+  expect(shownChapterTitle('Chương 3: Tro Lạnh', 'Chương 3')).toBe('Chương 3: Tro Lạnh');
+  expect(shownChapterTitle('Chương 3: Tro Lạnh', 'Chương 2: Mực Tro')).toBe('Chương 3: Tro Lạnh');
+  expect(shownChapterTitle('Chương 3: Tro Lạnh', '')).toBe('Chương 3: Tro Lạnh');
 });

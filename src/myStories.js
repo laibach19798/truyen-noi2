@@ -5,6 +5,8 @@
 //    id là đoạn giữa docs.google.com/document/d/ và /edit trong link.
 // Thư mục / tài liệu phải mở quyền "Bất kỳ ai có đường liên kết đều xem được".
 // Trong thư mục, chỉ tệp tên "Chương N: ..." được đưa lên web; dàn ý, hồ sơ nhân vật... bị bỏ qua.
+// Tên chương lấy theo tên tệp (mở ra thấy tài liệu ghi tên khác thì theo tài liệu).
+// "Bảng lưu neo" ở cuối chương và các bản cũ để ở thẻ khác không lên web.
 const MY_STORIES = [
   {
     folderId: '1RG0VaKDApKgUY5oPHPb4NwAoxIOCKk_G',
@@ -23,7 +25,7 @@ const MY_STORIES = [
   },
   {
     folderId: '1PePRog5n-9k_BmTpxdeLa0VDJP5t7Tun',
-    title: 'Nhân Quả Cân',
+    title: 'Chúng Sinh Cân',
     description: 'Tiên hiệp — Mệnh Tuyến Khổ Hải',
   },
   {

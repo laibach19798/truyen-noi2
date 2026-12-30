@@ -2,6 +2,7 @@
 // tải bản văn bản thuần qua /export?format=txt rồi tách chương theo dòng "CHƯƠNG N: ...".
 import { fetchHtml } from './fetcher';
 import { parseHtml } from './parsers';
+import { isSceneBreak } from '../readerUtils';
 
 export const googleDocUrl = (id) => `https://docs.google.com/document/d/${id}/edit`;
 
@@ -14,6 +15,30 @@ const matchChapterLine = (line) => {
   return { number: m[3], name: (m[4] || '').trim() };
 };
 const VOLUME_LINE = /^(quyển|tập|phần)\s+\d+\b/i;
+
+// Phần tác giả ghi cho mình ở cuối chương: dòng "Độ dài: ~4.000 chữ", rồi "Bảng lưu neo..." cùng mọi thứ sau nó.
+// Không đưa lên web: nghe hết chương mà giọng đọc đọc tiếp bảng này thì vừa rối vừa lộ trước chuyện.
+const NOTES_LINE = /^[\s*_#>|]*bảng lưu neo/i;
+const LENGTH_LINE = /^[\s*_#>|]*độ dài\s*:\s*~?\s*\d[\d.,]*\s*(chữ|từ)/i;
+
+// Giữ lại phần truyện của một chương. `number` (nếu biết) là số chương: tài liệu có nhiều thẻ thì Google xuất các thẻ
+// nối đuôi nhau, nên gặp lại tiêu đề của chính chương đó nghĩa là đã sang bản khác (bản cũ) — bỏ từ đó.
+function storyLines(lines, number = null) {
+  let hasText = false;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].normalize('NFC');
+    if (!line.trim()) continue;
+    const heading = number !== null && matchChapterLine(line.trim());
+    if (hasText && (NOTES_LINE.test(line) || (heading && Number(heading.number) === Number(number)))) { end = i; break; }
+    hasText = true;
+  }
+  const kept = lines.slice(0, end).filter((l) => !LENGTH_LINE.test(l.normalize('NFC')));
+  if (end < lines.length) {
+    while (kept.length && (!kept[kept.length - 1].trim() || isSceneBreak(kept[kept.length - 1]))) kept.pop();
+  }
+  return kept;
+}
 
 export function splitDocChapters(text) {
   const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
@@ -31,7 +56,7 @@ export function splitDocChapters(text) {
   }
   const toContent = (ls) => ls.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   const result = chapters
-    .map((c) => ({ title: c.title, content: toContent(c.lines) }))
+    .map((c) => ({ title: c.title, content: toContent(storyLines(c.lines)) }))
     .filter((c) => c.content);
   // Tài liệu không có tiêu đề chương: cả tài liệu là một chương.
   if (!result.length) {
@@ -66,6 +91,15 @@ const readChapterTitle = (raw) => {
     ? { n: Number(m.number), title: `Chương ${Number(m.number)}${m.name ? `: ${m.name}` : ''}` }
     : { n: null, title: text };
 };
+
+// Tên chương để hiện: theo tên tệp. Nhưng nếu tiêu đề viết trong tài liệu cùng số chương mà là một tên khác hẳn
+// (đổi tên chương, quên đổi tên tệp) thì theo tài liệu. Chỉ khác chữ hoa, dấu câu, phần đuôi thì vẫn giữ tên tệp.
+export function shownChapterTitle(fileTitle, docTitle) {
+  const [file, doc] = [fileTitle, docTitle].map((t) => (t || '').normalize('NFC').match(/^Chương (\d+): (.+)$/));
+  if (!file || !doc || file[1] !== doc[1]) return fileTitle;
+  const [a, b] = [file[2], doc[2]].map((t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
+  return a.startsWith(b) || b.startsWith(a) ? fileTitle : docTitle;
+}
 
 const normalize = (t) => t.toLowerCase().replace(/^\s*truyện\s*:\s*/, '').replace(/\s+/g, ' ').trim();
 
@@ -120,6 +154,7 @@ export async function loadDriveChapter(url) {
     if (second > 0 && matchChapterLine(lines[second].trim())) first = second;
   }
   const heading = first >= 0 && matchChapterLine(lines[first].trim());
-  const body = (heading ? lines.slice(first + 1) : lines).map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const story = heading ? storyLines(lines.slice(first + 1), heading.number) : storyLines(lines);
+  const body = story.map((l) => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return { title: heading ? readChapterTitle(lines[first]).title : '', content: body, nextUrl: '' };
 }
