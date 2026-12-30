@@ -54,6 +54,15 @@ export function savePosition(storyKey, chapterIndex, ratio) {
 
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
+// Dấu ngắt cảnh: "* * *", "***", "---", hoặc đường kẻ ngang của Google Docs (xuất thành "________________").
+const SCENE_BREAK = /^[ \t]*(?:[*_=~#•–—-][ \t]*){3,}$/;
+const SCENE_BREAKS = new RegExp(SCENE_BREAK.source, 'gm');
+export const isSceneBreak = (line) => SCENE_BREAK.test(line);
+
+// Chữ gửi cho giọng đọc: dấu ngắt cảnh vẫn hiện trên màn hình nhưng không đọc thành tiếng ("sao sao sao").
+// Thay bằng khoảng trắng cùng độ dài để vị trí các chữ sau đó không lệch với phần tô sáng.
+export const toSpeech = (text) => (text || '').replace(SCENE_BREAKS, (m) => ' '.repeat(m.length));
+
 export const splitParagraphs = (text) => (text || '').split(/\n+/).map((p) => p.trim()).filter(Boolean);
 
 // Tốc độ đọc thầm ~220 từ/phút (tiếng Việt, tính theo âm tiết cách nhau bằng khoảng trắng).

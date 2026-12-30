@@ -1,6 +1,6 @@
 import {
   splitParagraphs, countWords, minutesToRead, minutesLeft, readPrefs, savePrefs, readPosition, savePosition, DEFAULT_READER_PREFS,
-  buildParagraphs, chunkOfWord,
+  buildParagraphs, chunkOfWord, isSceneBreak, toSpeech,
 } from './readerUtils';
 
 beforeEach(() => localStorage.clear());
@@ -55,4 +55,15 @@ test('tìm chunk chứa một từ', () => {
   expect(chunkOfWord([0, 40, 90], 40)).toBe(1);
   expect(chunkOfWord([0, 40, 90], 500)).toBe(2);
   expect(chunkOfWord([], 5)).toBe(0);
+});
+
+test('dấu ngắt cảnh: nhận ra, và không gửi cho giọng đọc', () => {
+  ['* * *', '***', '---', '________________', ' — — — '].forEach((l) => expect(isSceneBreak(l)).toBe(true));
+  ['', '*', '—', '— Ai đó?', '*** hết ***', 'Một.', '...'].forEach((l) => expect(isSceneBreak(l)).toBe(false));
+  const text = 'Hết cảnh.\n* * *\nCảnh sau.';
+  expect(toSpeech(text)).toBe('Hết cảnh.\n     \nCảnh sau.');
+  expect(toSpeech(text)).toHaveLength(text.length); // giữ độ dài để tô sáng không lệch
+  expect(toSpeech('________________').trim()).toBe('');
+  expect(toSpeech('— Ai đó? — hắn hỏi.')).toBe('— Ai đó? — hắn hỏi.');
+  expect(toSpeech(undefined)).toBe('');
 });

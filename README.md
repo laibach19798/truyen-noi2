@@ -15,6 +15,13 @@ Chương được tách theo các dòng tiêu đề dạng `CHƯƠNG 1: ...` (d�
 
 Nếu mỗi chương là một Google Docs riêng trong cùng một thư mục: mở quyền thư mục "Bất kỳ ai có đường liên kết" → **Người xem**, rồi thêm `{ folderId, title, description }` vào `src/myStories.js` (`folderId` là đoạn sau `drive.google.com/drive/folders/`). Chương được xếp theo số trong tên tệp (`Chương 01: ...`); chỉ các tệp Google Docs được tính. Viết thêm một tệp chương mới vào thư mục là web tự thấy: khi mở truyện, mỗi 3 phút khi đang mở trang, khi quay lại tab, khi nghe hết chương cuối, hoặc khi bấm **Cập nhật chương**. Nội dung từng chương chỉ tải khi nghe tới, và sửa nội dung chương cũ thì có hiệu lực khi mở lại truyện hoặc tải lại trang.
 
+Trong mỗi tệp chương, web chỉ lấy phần truyện:
+
+- Từ dòng `Bảng lưu neo` trở đi (ghi chú của tác giả) và dòng `Độ dài: ~4.000 chữ` bị bỏ, không hiện và không đọc.
+- Tệp có nhiều thẻ thì thẻ đứng đầu được đọc; các thẻ sau mở bằng tiêu đề của cùng chương đó (bản cũ) bị bỏ.
+- Tên chương lấy theo tên tệp; mở chương ra thấy tiêu đề trong tài liệu là một tên khác thì hiện theo tài liệu.
+- Dấu ngắt cảnh (`* * *`, `***`, đường kẻ ngang) vẫn hiện khi đọc nhưng giọng đọc bỏ qua.
+
 ## Lấy truyện từ trang khác
 
 - **Tìm truyện** theo tên truyện hoặc tác giả trên TruyệnFull (đổi tên miền trong "Cài đặt nguồn & proxy").
